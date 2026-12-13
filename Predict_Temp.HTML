@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Upload an NSE historical CSV and see how a news assumption shifts up and down probabilities. Runs fully in your browser.">
+<title>Bayesian News Impact Predictor | SinSigma</title>
+<style>
+:root{--bg:#f8fafc;--card:#fff;--text:#0f172a;--muted:#64748b;--primary:#2563eb;--border:#e2e8f0;--green:#16a34a;--red:#dc2626;--amber:#b45309}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);line-height:1.5;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+header{background:var(--card);border-bottom:1px solid var(--border);padding:14px 24px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+a{color:var(--primary);text-decoration:none}
+.brand{font-weight:700;color:var(--text)}
+nav a{margin-left:16px;color:var(--muted);font-size:.9rem}
+main{max-width:1000px;margin:24px auto;padding:0 16px}
+h1{font-size:1.7rem;margin:0 0 4px}
+h2{font-size:1.05rem;margin:0 0 12px}
+.muted{color:var(--muted);font-size:.88rem}
+.card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:20px;margin-top:16px}
+.drop{display:block;border:2px dashed #cbd5e1;border-radius:8px;padding:24px;text-align:center;cursor:pointer;background:#f1f5f9}
+.drop.over,.drop:hover,.drop:focus-within{border-color:var(--primary);background:#eff6ff}
+.drop input{position:absolute;opacity:0;width:1px}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+label{font-size:.85rem;font-weight:600}
+select,button{width:100%;padding:10px;border-radius:6px;border:1px solid var(--border);font-size:.95rem;background:#fff;color:var(--text)}
+button{cursor:pointer;font-weight:600}
+.val{font-size:1.5rem;font-weight:700}
+.up{color:var(--green)}.down{color:var(--red)}.mid{color:var(--amber)}
+.bar{background:var(--red);height:14px;border-radius:99px;overflow:hidden;margin:8px 0}
+.bar div{background:var(--green);height:100%}
+svg{width:100%;height:auto}
+footer{text-align:center;padding:24px;color:var(--muted);font-size:.82rem;border-top:1px solid var(--border);margin-top:32px}
+[hidden]{display:none!important}
+@media print{header,.noprint{display:none}}
+</style>
+</head>
+<body>
+<header>
+<a class="brand" href="https://sinsigma.com/">Σ SinSigma</a>
+<nav><a href="https://sinsigma.com/Finance-Tools">Stocks &amp; Finance</a><a href="https://sinsigma.com">Home</a></nav>
+</header>
+<main>
+<h1>Bayesian News Impact Predictor</h1>
+<p class="muted">Upload an NSE price history and test how good or bad news could change the odds.</p>
+
+<section class="card noprint">
+<h2>1. Get data from NSE</h2>
+<a href="https://www.nseindia.com/report-detail/eq_security" target="_blank" rel="noopener">Open the NSE report page</a>
+<span class="muted">and download up to 1 year of data as CSV.</span>
+</section>
+
+<section class="card noprint">
+<h2>2. Upload the CSV file</h2>
+<label class="drop" id="drop">Drop the NSE CSV here, or click to choose a file
+<div class="muted">The file stays in your browser.</div>
+<input type="file" id="file" accept=".csv">
+</label>
+<p id="status" class="muted" role="status"></p>
+<div class="row">
+<label>Forecast days
+<select id="days"><option>1</option><option selected>5</option><option>10</option><option>20</option></select></label>
+<label>News assumption
+<select id="news">
+<option value="0.82">Strong positive</option>
+<option value="0.68">Moderate positive</option>
+<option value="0.5" selected>No major news</option>
+<option value="0.32">Moderate negative</option>
+<option value="0.18">Strong negative</option>
+</select></label>
+</div>
+</section>
+
+<div id="out" hidden>
+<section class="card">
+<h2 id="title"></h2>
+<b class="up" id="pUp"></b> &nbsp; <b class="down" id="pDown"></b>
+<div class="bar"><div id="fill"></div></div>
+<p class="muted" id="explain"></p>
+</section>
+<div class="row">
+<div class="card"><div class="muted">Typical upside target</div><div class="val up" id="tUp"></div><div class="muted" id="sUp"></div></div>
+<div class="card"><div class="muted">Probability-weighted price</div><div class="val mid" id="tMid"></div><div class="muted" id="sMid"></div></div>
+<div class="card"><div class="muted">Typical downside level</div><div class="val down" id="tDown"></div><div class="muted" id="sDown"></div></div>
+</div>
+<section class="card">
+<h2>Recent trend and projection</h2>
+<div id="chart"></div>
+<p class="muted">Black: close. Green: upside. Amber: weighted. Red: downside.</p>
+</section>
+<section class="card">
+<h2>Support and resistance</h2>
+<div id="levels"></div>
+</section>
+<p class="noprint"><button onclick="window.print()">Print / Save PDF</button></p>
+</div>
+</main>
+<footer><b>Σ SinSigma</b> Your data in. Your results out.<br>For education only. Not investment advice. News strength is your assumption, not something measured from data.</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+let rows = [];
+
+function splitLine(line) {
+  const out = []; let cur = '', quoted = false;
+  for (const c of line) {
+    if (c === '"') quoted = !quoted;
+    else if (c === ',' && !quoted) { out.push(cur.trim()); cur = ''; }
+    else cur += c;
+  }
+  out.push(cur.trim());
+  return out;
+}
+const num = v => v ? parseFloat(v.replace(/,/g, '')) : NaN;
+
+function parse(text) {
+  const lines = text.replace(/^\uFEFF/, '').trim().split(/\r?\n/);
+  const head = splitLine(lines[0]).map(h => h.toLowerCase());
+  const find = test => head.findIndex(test);
+  const i = {
+    symbol: find(h => h.includes('symbol')),
+    series: find(h => h.includes('series')),
+    date: find(h => h.includes('date')),
+    high: find(h => h.includes('high') && !h.includes('52')),
+    low: find(h => h.includes('low') && !h.includes('52')),
+    close: find(h => h.includes('close') && !h.includes('prev')),
+    dly: find(h => h.includes('dly') && h.includes('%'))
+  };
+  if ([i.date, i.high, i.low, i.close].includes(-1)) throw Error('Date, High, Low or Close column is missing.');
+  return lines.slice(1).map(splitLine)
+    .filter(c => i.series < 0 || ['EQ', 'BE'].includes(c[i.series]))
+    .map(c => ({
+      symbol: c[i.symbol] || 'Stock', date: c[i.date], time: Date.parse((c[i.date] || '').replace(/-/g, ' ')),
+      high: num(c[i.high]), low: num(c[i.low]), close: num(c[i.close]), dly: num(c[i.dly])
+    }))
+    .filter(r => r.time && r.close > 0 && r.high > 0 && r.low > 0)
+    .sort((a, b) => a.time - b.time);
+}
+
+function load(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      rows = parse(reader.result);
+      $('status').textContent = `Loaded ${rows.length} trading days from ${file.name}`;
+    } catch (e) {
+      rows = [];
+      $('status').textContent = `Could not read the file. ${e.message}`;
+    }
+    run();
+  };
+  reader.readAsText(file);
+}
+
+const mean = a => a.reduce((s, x) => s + x, 0) / a.length;
+
+function run() {
+  const h = +$('days').value;
+  $('out').hidden = true;
+  if (!rows.length) return;
+  if (rows.length < h + 30) {
+    $('status').textContent = `Need at least ${h + 30} trading days for this forecast. The file has ${rows.length}.`;
+    return;
+  }
+  // Every h-day return in the file
+  const rets = rows.slice(h).map((r, k) => r.close / rows[k].close - 1);
+  const ups = rets.filter(r => r > 0), downs = rets.filter(r => r <= 0);
+  // Prior, smoothed so it is never exactly 0 or 1
+  const prior = (ups.length + 1) / (rets.length + 2);
+  const like = +$('news').value;
+  const p = like * prior / (like * prior + (1 - like) * (1 - prior));
+  const last = rows[rows.length - 1];
+  const hi = last.close * (1 + (ups.length ? mean(ups) : 0));
+  const lo = last.close * (1 + (downs.length ? mean(downs) : 0));
+  const exp = p * hi + (1 - p) * lo;
+  const pct = v => ((v / last.close - 1) * 100).toFixed(2) + '% from last close';
+  const rs = v => '₹' + v.toFixed(2);
+
+  $('out').hidden = false;
+  $('title').textContent = `${last.symbol}: last close ${rs(last.close)} on ${last.date}`;
+  $('pUp').textContent = `Up ${(p * 100).toFixed(1)}%`;
+  $('pDown').textContent = `Down ${((1 - p) * 100).toFixed(1)}%`;
+  $('fill').style.width = p * 100 + '%';
+  const dly = rows.slice(-5).map(r => r.dly).filter(Number.isFinite);
+  $('explain').textContent = `History alone: ${(prior * 100).toFixed(1)}% of ${h}-day periods ended higher. After your news assumption: ${(p * 100).toFixed(1)}%.` +
+    (dly.length ? ` Average delivery over the last 5 days: ${mean(dly).toFixed(1)}%.` : '');
+  [['Up', hi], ['Mid', exp], ['Down', lo]].forEach(([k, v]) => {
+    $('t' + k).textContent = rs(v);
+    $('s' + k).textContent = pct(v);
+  });
+
+  const recent = rows.slice(-20);
+  const heavy = rows.slice(-60).filter(r => r.dly > 55);
+  $('levels').innerHTML =
+    `<p>20-day resistance: <b class="down">${rs(Math.max(...recent.map(r => r.high)))}</b></p>` +
+    `<p>20-day support: <b class="up">${rs(Math.min(...recent.map(r => r.low)))}</b></p>` +
+    (heavy.length ? `<p>Average close on high-delivery days (above 55%, last 60 days): <b>${rs(mean(heavy.map(r => r.close)))}</b></p>` : '');
+  draw(rows.slice(-45), [[hi, '#16a34a'], [exp, '#b45309'], [lo, '#dc2626']], h);
+}
+
+function draw(data, targets, h) {
+  const all = [...data.map(r => r.close), ...targets.map(t => t[0])];
+  const min = Math.min(...all), max = Math.max(...all), span = max - min || 1;
+  const x = k => 55 + k * 500 / (data.length - 1);
+  const y = v => 230 - (v - min) / span * 210;
+  const end = x(data.length - 1), lastY = y(data[data.length - 1].close);
+  const text = (tx, ty, s) => `<text x="${tx}" y="${ty}" font-size="11" fill="#64748b">${s}</text>`;
+  $('chart').innerHTML = `<svg viewBox="0 0 660 260" role="img" aria-label="Closing price with ${h}-day projection">
+    <polyline fill="none" stroke="#0f172a" stroke-width="2" points="${data.map((r, k) => x(k) + ',' + y(r.close)).join(' ')}"/>
+    ${targets.map(([v, c]) => `<line x1="${end}" y1="${lastY}" x2="630" y2="${y(v)}" stroke="${c}" stroke-width="2" stroke-dasharray="6 4"/><circle cx="630" cy="${y(v)}" r="4" fill="${c}"/>`).join('')}
+    ${text(2, y(max) + 4, max.toFixed(2))}${text(2, y(min) + 4, min.toFixed(2))}
+    ${text(55, 255, data[0].date)}${text(end - 40, 255, data[data.length - 1].date)}${text(610, 255, '+' + h + 'D')}
+  </svg>`;
+}
+
+$('file').onchange = e => load(e.target.files[0]);
+$('days').onchange = $('news').onchange = run;
+const drop = $('drop');
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); load(e.dataTransfer.files[0]); };
+</script>
+</body>
+</html>
