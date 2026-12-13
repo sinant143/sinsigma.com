@@ -4,7 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Upload an NSE historical CSV and see how a news assumption shifts up and down probabilities. Runs fully in your browser.">
-<title>Bayesian News Impact Predictor | SinSigma</title>
+<title>Stock Historical & News Impact Analysis and Prediction | SinSigma</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f172a'/%3E%3Ctext x='32' y='47' font-size='44' font-weight='700' text-anchor='middle' fill='%23ffffff' font-family='Arial,sans-serif'%3E%CE%A3%3C/text%3E%3C/svg%3E">
 <style>
 :root{--bg:#f8fafc;--card:#fff;--text:#0f172a;--muted:#64748b;--primary:#2563eb;--border:#e2e8f0;--green:#16a34a;--red:#dc2626;--amber:#b45309}
 *{box-sizing:border-box}
@@ -31,6 +32,12 @@ button{cursor:pointer;font-weight:600}
 .bar div{background:var(--green);height:100%}
 svg{width:100%;height:auto}
 footer{text-align:center;padding:24px;color:var(--muted);font-size:.82rem;border-top:1px solid var(--border);margin-top:32px}
+input[type=range],input[type=number]{width:100%;padding:8px;border:1px solid var(--border);border-radius:6px}
+#tv{height:460px}
+#factors{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+#factors select{display:block;padding:7px;font-size:.85rem}
+#chart{position:relative;cursor:crosshair;touch-action:pan-y}
+#hover{position:absolute;top:0;pointer-events:none;background:var(--text);color:#fff;border-radius:6px;padding:6px 10px;font-size:.8rem;white-space:nowrap}
 [hidden]{display:none!important}
 @media print{header,.noprint{display:none}}
 </style>
@@ -41,7 +48,7 @@ footer{text-align:center;padding:24px;color:var(--muted);font-size:.82rem;border
 <nav><a href="https://sinsigma.com/Finance-Tools">Stocks &amp; Finance</a><a href="https://sinsigma.com">Home</a></nav>
 </header>
 <main>
-<h1>Bayesian News Impact Predictor</h1>
+<h1>Stock Outlook Lab</h1>
 <p class="muted">Upload an NSE price history and test how good or bad news could change the odds.</p>
 
 <section class="card noprint">
@@ -60,15 +67,23 @@ footer{text-align:center;padding:24px;color:var(--muted);font-size:.82rem;border
 <div class="row">
 <label>Forecast days
 <select id="days"><option>1</option><option selected>5</option><option>10</option><option>20</option></select></label>
-<label>News assumption
+<label>News mood
 <select id="news">
-<option value="0.82">Strong positive</option>
-<option value="0.68">Moderate positive</option>
-<option value="0.5" selected>No major news</option>
-<option value="0.32">Moderate negative</option>
-<option value="0.18">Strong negative</option>
+<option value="100">Strong positive</option>
+<option value="50">Moderate positive</option>
+<option value="0" selected>No major news</option>
+<option value="-50">Moderate negative</option>
+<option value="-100">Strong negative</option>
 </select></label>
 </div>
+</section>
+
+<section class="card noprint">
+<h2>3. Market cues (optional)</h2>
+<p class="muted">Pick only what you know today. Skip the rest. The effect of each cue and of news mood is an assumption.</p>
+<div id="factors"></div>
+<p id="cue" role="status"></p>
+<button id="reset">Clear market cues</button>
 </section>
 
 <div id="out" hidden>
@@ -83,19 +98,25 @@ footer{text-align:center;padding:24px;color:var(--muted);font-size:.82rem;border
 <div class="card"><div class="muted">Probability-weighted price</div><div class="val mid" id="tMid"></div><div class="muted" id="sMid"></div></div>
 <div class="card"><div class="muted">Typical downside level</div><div class="val down" id="tDown"></div><div class="muted" id="sDown"></div></div>
 </div>
+<section class="card"><h2>Trend meter</h2><div id="trend"></div></section>
+<div class="row">
+<section class="card"><h2>Price odds checker</h2><label>Your target or stop price (₹)<input type="number" id="goal" step="0.05"></label><p id="odds" role="status"></p></section>
+<section class="card"><h2>Profit and loss simulator</h2><label>Number of shares<input type="number" id="qty" value="100" min="1"></label><p id="pl" role="status"></p></section>
+</div>
 <section class="card">
 <h2>Recent trend and projection</h2>
 <div id="chart"></div>
+<p class="muted">Move or touch across the chart to read values.</p>
 <p class="muted">Black: close. Green: upside. Amber: weighted. Red: downside.</p>
 </section>
 <section class="card">
 <h2>Support and resistance</h2>
 <div id="levels"></div>
 </section>
-<p class="noprint"><button onclick="window.print()">Print / Save PDF</button></p>
+<p class="noprint"><button id="copy">Copy summary</button> <button onclick="window.print()">Print / Save PDF</button></p>
 </div>
 </main>
-<footer><b>Σ SinSigma</b> Your data in. Your results out.<br>For education only. Not investment advice. News strength is your assumption, not something measured from data.</footer>
+<footer><b>Σ SinSigma</b> Technology made simpler.<br>Your Data In. Your Results Out. Fast, Secure, and Completely Private.<br>For education only. Not investment advice. Forecasts can be wrong; markets can move outside any range shown.<br>© All rights reserved. Powered by SINANT</footer>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -156,6 +177,12 @@ function load(file) {
 const mean = a => a.reduce((s, x) => s + x, 0) / a.length;
 
 function run() {
+  let score = 0, used = 0;
+  factors.forEach(([, w], i) => {
+    const el = document.querySelector(`select[name=f${i}]`);
+    if (el.value !== '') { used++; score += w * el.value; }
+  });
+  $('cue').textContent = used ? `${used} cues selected: overall ${score > .03 ? 'positive' : score < -.03 ? 'negative' : 'mixed or neutral'}` : 'No market cues selected.';
   const h = +$('days').value;
   $('out').hidden = true;
   if (!rows.length) return;
@@ -168,8 +195,9 @@ function run() {
   const ups = rets.filter(r => r > 0), downs = rets.filter(r => r <= 0);
   // Prior, smoothed so it is never exactly 0 or 1
   const prior = (ups.length + 1) / (rets.length + 2);
-  const like = +$('news').value;
-  const p = like * prior / (like * prior + (1 - like) * (1 - prior));
+  const mood = +$('news').value;
+  const like = Math.min(.88, Math.max(.12, 0.5 + mood * 0.0032 + score));
+    const p = like * prior / (like * prior + (1 - like) * (1 - prior));
   const last = rows[rows.length - 1];
   const hi = last.close * (1 + (ups.length ? mean(ups) : 0));
   const lo = last.close * (1 + (downs.length ? mean(downs) : 0));
@@ -183,8 +211,25 @@ function run() {
   $('pDown').textContent = `Down ${((1 - p) * 100).toFixed(1)}%`;
   $('fill').style.width = p * 100 + '%';
   const dly = rows.slice(-5).map(r => r.dly).filter(Number.isFinite);
-  $('explain').textContent = `History alone: ${(prior * 100).toFixed(1)}% of ${h}-day periods ended higher. After your news assumption: ${(p * 100).toFixed(1)}%.` +
+  $('explain').textContent = `Outlook for ${h} trading days with your news mood and market cues.` +
     (dly.length ? ` Average delivery over the last 5 days: ${mean(dly).toFixed(1)}%.` : '');
+  const avg = n => mean(rows.slice(-n).map(r => r.close));
+  $('trend').innerHTML = [['Short term (vs 10-day average)', avg(10)], ['Medium term (vs 20-day average)', avg(20)], ['Longer term (vs 50-day average)', avg(Math.min(50, rows.length))]]
+    .map(([n, a]) => `<p>${n}: <b class="${last.close >= a ? 'up">▲ Above' : 'down">▼ Below'}</b> ${rs(a)}</p>`).join('');
+  const odds = () => {
+    const g = +$('goal').value;
+    if (!(g > 0)) { $('odds').textContent = 'Enter a price to see how often a similar move happened.'; return; }
+    const need = g / last.close - 1;
+    const hits = rets.filter(r => need >= 0 ? r >= need : r <= need).length;
+    $('odds').textContent = `A move of ${(need * 100).toFixed(1)}% or more by the close happened in ${(hits / rets.length * 100).toFixed(1)}% of past ${h}-day periods.`;
+  };
+  const pl = () => {
+    const q = Math.max(0, +$('qty').value);
+    $('pl').innerHTML = `Value now: ${rs(q * last.close)}<br><span class="up">Upside case: +${rs(q * (hi - last.close))}</span><br><span class="down">Downside case: −${rs(q * (last.close - lo))}</span><br><span class="muted">Before brokerage and taxes.</span>`;
+  };
+  $('goal').oninput = odds; $('qty').oninput = pl; odds(); pl();
+  $('copy').onclick = () => navigator.clipboard.writeText(`${$('title').textContent}\n${h}-day outlook: ${$('pUp').textContent}, ${$('pDown').textContent}\nUpside ${rs(hi)}, downside ${rs(lo)}\nNews mood: ${$('news').selectedOptions[0].text}. ${$('cue').textContent}. Not investment advice.`)
+    .then(() => $('copy').textContent = 'Copied', () => $('copy').textContent = 'Copy failed');
   [['Up', hi], ['Mid', exp], ['Down', lo]].forEach(([k, v]) => {
     $('t' + k).textContent = rs(v);
     $('s' + k).textContent = pct(v);
@@ -211,11 +256,45 @@ function draw(data, targets, h) {
     ${targets.map(([v, c]) => `<line x1="${end}" y1="${lastY}" x2="630" y2="${y(v)}" stroke="${c}" stroke-width="2" stroke-dasharray="6 4"/><circle cx="630" cy="${y(v)}" r="4" fill="${c}"/>`).join('')}
     ${text(2, y(max) + 4, max.toFixed(2))}${text(2, y(min) + 4, min.toFixed(2))}
     ${text(55, 255, data[0].date)}${text(end - 40, 255, data[data.length - 1].date)}${text(610, 255, '+' + h + 'D')}
-  </svg>`;
+  <g id="cross" visibility="hidden"><line id="vl" y1="10" y2="240" stroke="#64748b" stroke-dasharray="3 3"/><line id="hl" x1="55" x2="630" stroke="#64748b" stroke-dasharray="3 3"/><circle id="dot" r="5" fill="#2563eb"/></g></svg><div id="hover" hidden></div>`;
+  const svg = $('chart').querySelector('svg');
+  svg.onpointermove = svg.onpointerdown = e => {
+    const box = svg.getBoundingClientRect();
+    const px = (e.clientX - box.left) / box.width * 660;
+    const future = px > end + 8;
+    const k = Math.max(0, Math.min(data.length - 1, Math.round((px - 55) / 500 * (data.length - 1))));
+    const d = data[k], cx = future ? 630 : x(k), cy = future ? y(targets[1][0]) : y(d.close);
+    const set = (id, attrs) => Object.entries(attrs).forEach(([a, v]) => $(id).setAttribute(a, v));
+    set('cross', { visibility: 'visible' });
+    set('vl', { x1: cx, x2: cx });
+    set('hl', { y1: cy, y2: cy });
+    set('dot', { cx, cy });
+    const tip = $('hover'), f = v => '₹' + v.toFixed(2);
+    tip.innerHTML = future
+      ? `<b>+${h} days</b><br>Upside ${f(targets[0][0])}<br>Weighted ${f(targets[1][0])}<br>Downside ${f(targets[2][0])}`
+      : `<b>${d.date}</b><br>Close ${f(d.close)}<br>High ${f(d.high)}<br>Low ${f(d.low)}` +
+        (k ? `<br>Change ${((d.close / data[k - 1].close - 1) * 100).toFixed(2)}%` : '') +
+        (Number.isFinite(d.dly) ? `<br>Delivery ${d.dly.toFixed(1)}%` : '');
+    tip.hidden = false;
+    const left = cx / 660 * box.width;
+    tip.style.left = Math.max(0, left > box.width / 2 ? left - tip.offsetWidth - 12 : left + 12) + 'px';
+  };
+  svg.onpointerleave = e => {
+    if (e.pointerType === 'touch') return;
+    $('hover').hidden = true;
+    $('cross').setAttribute('visibility', 'hidden');
+  };
 }
 
 $('file').onchange = e => load(e.target.files[0]);
-$('days').onchange = $('news').onchange = run;
+$('days').onchange = $('news').oninput = run;
+document.addEventListener('contextmenu', e => e.preventDefault());
+const move = ['Big fall', 'Fall', 'Flat', 'Rise', 'Big rise'];
+const rate = ['Big cut', 'Cut', 'No change', 'Hike', 'Big hike'];
+const factors = [['GIFT Nifty', .05, move], ['Dow Jones close', .03, move], ['Nasdaq close', .02, move], ['Asian markets', .02, move], ['India VIX', -.03, move], ['FII buying', .03, ['Heavy selling', 'Selling', 'Neutral', 'Buying', 'Heavy buying']], ['Crude oil', -.02, move], ['Gold', -.01, move], ['USD/INR', -.02, move], ['US Fed rate', -.02, rate], ['RBI repo rate', -.03, rate], ['Sector trend', .05, move]];
+$('factors').innerHTML = factors.map(([n, , o], i) => `<label>${n}<select name="f${i}"><option value="">Skip</option>${o.map((t, j) => `<option value="${j - 2}">${t}</option>`).join('')}</select></label>`).join('');
+$('factors').onchange = run;
+$('reset').onclick = () => { $('factors').querySelectorAll('select').forEach(x => x.value = ''); run(); };
 const drop = $('drop');
 drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
 drop.ondragleave = () => drop.classList.remove('over');
